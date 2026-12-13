@@ -3,15 +3,28 @@ import {TalentEngine, TalentResult, ToolDefinition} from './types';
 // Restricted numeric grammar: no dynamic code, properties or variables.
 function evaluateMath(input: string): number {
   if (input.length > 2048) throw new Error('Expression too long');
-  const tokens = input.match(/(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[a-zA-Z][a-zA-Z0-9]*|[^\s]/g) || [];
+  const tokens =
+    input.match(
+      /(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[a-zA-Z][a-zA-Z0-9]*|[^\s]/g,
+    ) || [];
   if (tokens.length > 512) throw new Error('Expression too complex');
   let i = 0;
   const functions = new Map<string, (x: number) => number>([
-    ['sqrt', Math.sqrt], ['sin', Math.sin], ['cos', Math.cos],
-    ['tan', Math.tan], ['asin', Math.asin], ['acos', Math.acos],
-    ['atan', Math.atan], ['log', Math.log], ['ln', Math.log],
-    ['log10', Math.log10], ['exp', Math.exp], ['abs', Math.abs],
-    ['floor', Math.floor], ['ceil', Math.ceil], ['round', Math.round],
+    ['sqrt', Math.sqrt],
+    ['sin', Math.sin],
+    ['cos', Math.cos],
+    ['tan', Math.tan],
+    ['asin', Math.asin],
+    ['acos', Math.acos],
+    ['atan', Math.atan],
+    ['log', Math.log],
+    ['ln', Math.log],
+    ['log10', Math.log10],
+    ['exp', Math.exp],
+    ['abs', Math.abs],
+    ['floor', Math.floor],
+    ['ceil', Math.ceil],
+    ['round', Math.round],
   ]);
   function parse(min: number, depth: number): number {
     if (depth > 64) throw new Error('Expression too deeply nested');
@@ -35,17 +48,36 @@ function evaluateMath(input: string): number {
     }
     while (i < tokens.length) {
       const op = tokens[i];
-      const p = op === '+' || op === '-' ? 1 : op === '*' || op === '/' || op === '%' ? 2 : op === '^' ? 4 : -1;
+      const p =
+        op === '+' || op === '-'
+          ? 1
+          : op === '*' || op === '/' || op === '%'
+          ? 2
+          : op === '^'
+          ? 4
+          : -1;
       if (p < min) break;
       i++;
       const rhs = parse(op === '^' ? p : p + 1, depth + 1);
       switch (op) {
-        case '+': value += rhs; break;
-        case '-': value -= rhs; break;
-        case '*': value *= rhs; break;
-        case '/': value /= rhs; break;
-        case '%': value %= rhs; break;
-        case '^': value = Math.pow(value, rhs); break;
+        case '+':
+          value += rhs;
+          break;
+        case '-':
+          value -= rhs;
+          break;
+        case '*':
+          value *= rhs;
+          break;
+        case '/':
+          value /= rhs;
+          break;
+        case '%':
+          value %= rhs;
+          break;
+        case '^':
+          value = Math.pow(value, rhs);
+          break;
       }
     }
     return value;
