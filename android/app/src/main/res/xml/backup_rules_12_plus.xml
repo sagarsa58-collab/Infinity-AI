@@ -20,6 +20,12 @@
     </cloud-backup>
 
     <device-transfer>
+        <!-- Keep conversations and application state off device-to-device migration. -->
+        <exclude domain="database" path="."/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="root" path="pocketpalai.db"/>
+        <exclude domain="root" path="pocketpalai.db-wal"/>
+        <exclude domain="root" path="pocketpalai.db-shm"/>
         <exclude domain="file" path="models/"/>
         <exclude domain="file" path="tts/"/>
         <exclude domain="file" path="asr/"/>
