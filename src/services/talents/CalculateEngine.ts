@@ -52,10 +52,10 @@ function evaluateMath(input: string): number {
         op === '+' || op === '-'
           ? 1
           : op === '*' || op === '/' || op === '%'
-          ? 2
-          : op === '^'
-          ? 4
-          : -1;
+            ? 2
+            : op === '^'
+              ? 4
+              : -1;
       if (p < min) break;
       i++;
       const rhs = parse(op === '^' ? p : p + 1, depth + 1);
