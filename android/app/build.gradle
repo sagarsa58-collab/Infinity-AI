@@ -117,7 +117,7 @@ android {
             if (releaseStorePassword && releaseKeyPassword) {
                 storeFile file("pocketpal-release-key.keystore")
                 storePassword releaseStorePassword
-                keyAlias "pocketpal_key_alias"
+                keyAlias System.getenv("APP_RELEASE_KEY_ALIAS") ?: "pocketpal_key_alias"
                 keyPassword releaseKeyPassword
             }
         }
