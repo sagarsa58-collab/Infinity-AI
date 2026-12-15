@@ -1,0 +1,59 @@
+name: Generate Infinity-AI Android signing key (encrypted backup)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate-encrypted-key:
+    if: github.ref == 'refs/heads/security-hardening'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BACKUP_PASSWORD: ${{ secrets.INFINITY_SIGNING_BACKUP_PASSWORD }}
+    steps:
+      - name: Verify backup password exists
+        shell: bash
+        run: |
+          if [ -z "$BACKUP_PASSWORD" ]; then
+            echo "::error::Set the INFINITY_SIGNING_BACKUP_PASSWORD repository secret before running this workflow."
+            exit 1
+          fi
+          if [ "${#BACKUP_PASSWORD}" -lt 16 ]; then
+            echo "::error::Use a backup password at least 16 characters long."
+            exit 1
+          fi
+
+      - name: Generate key and encrypted backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          STORE_PASS="$(openssl rand -hex 24)"
+          # PKCS12 uses the same store and key password for compatibility.
+          keytool -genkeypair -noprompt -storetype PKCS12 \
+            -keystore "$WORK_DIR/infinity-ai-release.keystore" \
+            -alias infinity_ai_release \
+            -keyalg RSA -keysize 3072 -validity 10000 \
+            -storepass "$STORE_PASS" -keypass "$STORE_PASS" \
+            -dname "CN=Infinity-AI, OU=Android, O=Infinity-AI, C=GB" >/dev/null 2>&1
+          printf 'APP_RELEASE_STORE_PASSWORD=%s\nAPP_RELEASE_KEY_PASSWORD=%s\nKEY_ALIAS=infinity_ai_release\n' "$STORE_PASS" "$STORE_PASS" > "$WORK_DIR/credentials.txt"
+          tar -C "$WORK_DIR" -czf "$WORK_DIR/signing-bundle.tar.gz" infinity-ai-release.keystore credentials.txt
+          openssl enc -aes-256-cbc -pbkdf2 -iter 250000 -salt \
+            -in "$WORK_DIR/signing-bundle.tar.gz" \
+            -out infinity-ai-signing-backup.tar.gz.enc \
+            -pass env:BACKUP_PASSWORD
+          echo "Encrypted signing backup created. Download and preserve it along with your backup password."
+          echo "The plaintext key and credentials were not uploaded."
+
+      - name: Upload encrypted backup (expires after 1 day)
+        uses: actions/upload-artifact@v4
+        with:
+          name: infinity-ai-encrypted-signing-backup
+          path: infinity-ai-signing-backup.tar.gz.enc
+          retention-days: 1
+          if-no-files-found: error
