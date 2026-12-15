@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <!-- Private conversation and application state must not enter cloud backups. -->
+        <exclude domain="database" path="."/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="root" path="pocketpalai.db"/>
+        <exclude domain="root" path="pocketpalai.db-wal"/>
+        <exclude domain="root" path="pocketpalai.db-shm"/>
         <exclude domain="file" path="models/"/>
         <!-- Neural TTS model files (Supertonic, ~265 MB) live under files/tts/ -->
         <exclude domain="file" path="tts/"/>
@@ -14,6 +20,12 @@
     </cloud-backup>
 
     <device-transfer>
+        <!-- Keep conversations and application state off device-to-device migration. -->
+        <exclude domain="database" path="."/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="root" path="pocketpalai.db"/>
+        <exclude domain="root" path="pocketpalai.db-wal"/>
+        <exclude domain="root" path="pocketpalai.db-shm"/>
         <exclude domain="file" path="models/"/>
         <exclude domain="file" path="tts/"/>
         <exclude domain="file" path="asr/"/>
