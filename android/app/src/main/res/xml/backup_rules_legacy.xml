@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <include domain="file" path="profileInstalled" requireFlags="clientSideEncryption"/>
-    <include domain="file" path="db-migration-complete.flag" requireFlags="clientSideEncryption"/>
-    <!-- Neural TTS files (tts/) are not included in legacy backup by default
-         (legacy scheme is include-only), so no exclude is needed here. -->
+    <!-- Owner-controlled encrypted exports are a separate, future feature. -->
+    <exclude domain="root" path="."/>
+    <exclude domain="file" path="."/>
+    <exclude domain="database" path="."/>
+    <exclude domain="sharedpref" path="."/>
+    <exclude domain="external" path="."/>
+    <exclude domain="device_root" path="."/>
+    <exclude domain="device_file" path="."/>
+    <exclude domain="device_database" path="."/>
+    <exclude domain="device_sharedpref" path="."/>
 </full-backup-content>
