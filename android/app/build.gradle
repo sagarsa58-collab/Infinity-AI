@@ -117,7 +117,7 @@ android {
             if (releaseStorePassword && releaseKeyPassword) {
                 storeFile file("pocketpal-release-key.keystore")
                 storePassword releaseStorePassword
-                keyAlias "pocketpal_key_alias"
+                keyAlias System.getenv("APP_RELEASE_KEY_ALIAS") ?: "pocketpal_key_alias"
                 keyPassword releaseKeyPassword
             }
         }
@@ -137,9 +137,9 @@ android {
             if (signingConfigs.release.storeFile != null) {
                 signingConfig signingConfigs.release
             } else {
-                // Fall back to debug signing for CI builds without credentials
-                signingConfig signingConfigs.debug
-                println "Warning: Release signing credentials not found, using debug keystore"
+                // Never distribute a release APK signed with a development key.
+                // CI without release credentials must fail rather than silently downgrade signing.
+                throw new GradleException("Release signing credentials missing: configure APP_RELEASE_STORE_PASSWORD and APP_RELEASE_KEY_PASSWORD with a securely stored release keystore")
             }
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
