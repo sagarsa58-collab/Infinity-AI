@@ -184,7 +184,14 @@ def main():
         analyzer = sdk_tool("apkanalyzer", "cmdline-tools")
         signer = sdk_tool("apksigner", "build-tools")
         report["signature_verification"] = run(signer, "verify", "--verbose", "--print-certs", str(args.apk)).strip()
-        report.update(inspect(run(analyzer, "manifest", "print", str(args.apk)),
+        manifest_text = run(analyzer, "manifest", "print", str(args.apk))
+        application = ET.fromstring(manifest_text).find("application")
+        if application is not None:
+            report["compiled_resource_bindings"] = {key: attr(application, key) for key in RESOURCES}
+        with zipfile.ZipFile(args.apk) as archive:
+            report["compiled_resource_paths"] = sorted(name for name in archive.namelist()
+                                                       if name.startswith("res/") and name.endswith(".xml"))
+        report.update(inspect(manifest_text,
                               decode_resource(analyzer, args.apk, RESOURCES["dataExtractionRules"]),
                               decode_resource(analyzer, args.apk, RESOURCES["fullBackupContent"]),
                               decode_resource(analyzer, args.apk, RESOURCES["networkSecurityConfig"])))
