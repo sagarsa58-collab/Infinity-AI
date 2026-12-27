@@ -118,11 +118,11 @@ def inspect(manifest_text, modern_text, legacy_text, network_text):
 
     base = network.find("base-config")
     exceptions = network.findall("domain-config")
-    if network.tag != "network-security-config" or base is None or base.get("cleartextTrafficPermitted") != "false":
+    if network.tag != "network-security-config" or network.attrib or base is None or base.attrib != {"cleartextTrafficPermitted": "false"}:
         errors.append("Default cleartext traffic is not denied")
     if sorted(x.tag for x in network) != ["base-config", "domain-config"] or len(exceptions) != 1:
         errors.append("Unexpected network policy structure")
-    if base is not None and len(base):
+    if base is not None and (len(base) or (base.text or "").strip()):
         errors.append("Unexpected base trust configuration")
     loopbacks = set()
     for exception in exceptions:
@@ -130,10 +130,14 @@ def inspect(manifest_text, modern_text, legacy_text, network_text):
             errors.append("Unexpected network exception configuration")
         for domain in exception:
             name = (domain.text or "").strip()
-            if domain.tag != "domain" or domain.attrib != {"includeSubdomains": "false"} or name not in {"localhost", "127.0.0.1", "::1"}:
+            if (domain.tag != "domain" or domain.attrib != {"includeSubdomains": "false"}
+                    or len(domain) or name not in {"localhost", "127.0.0.1", "::1"}
+                    or name in loopbacks):
                 errors.append("Unexpected cleartext or trust exception: " + name)
             else:
                 loopbacks.add(name)
+    if any((node.tail or "").strip() or (node.tag != "domain" and (node.text or "").strip()) for node in network.iter()):
+        errors.append("Unexpected text outside a network domain")
     if loopbacks != {"localhost", "127.0.0.1", "::1"}:
         errors.append("Loopback network exceptions differ from policy")
 
@@ -259,6 +263,101 @@ def decode_resource(analyzer, apk, path):
         return run(analyzer, "resources", "xml", "--file", path, str(apk))
 
 
+
+# apkanalyzer's XML renderer can omit CDATA/text from a compiled XML
+# resource (observed in CI 52078064058). AAPT2's independent xmltree
+# renderer includes character-data records, unlike a string-pool dump
+# which cannot establish which element actually contains a string.
+# AOSP tools/aapt2/Debug.cpp XmlPrinter defines E:, A:, T: and nesting.
+# Only the small, namespace-free network policy grammar is accepted.
+TREE_ELEMENT = re.compile(r"E: ([A-Za-z][A-Za-z0-9-]*) \(line=\d+\)")
+TREE_ATTR = re.compile(
+    r'A: ([A-Za-z][A-Za-z0-9-]*)(?:\(0x[0-9a-fA-F]{8}\))?='
+    r'(?:"(true|false)"|(true|false))(?: \(Raw: "(true|false)"\))?'
+)
+TREE_TEXT = re.compile(r"T: '([A-Za-z0-9.:_-]+)'")
+
+def parse_network_tree(dump):
+    """Decode every AAPT2 tree record; unknown formats fail closed."""
+    root = None
+    stack = []
+    seen_content = set()
+    for line in dump.splitlines():
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        record = line[indent:]
+        element = TREE_ELEMENT.fullmatch(record)
+        if element:
+            while stack and stack[-1][0] >= indent:
+                stack.pop()
+            node = ET.Element(element.group(1))
+            if not stack:
+                if root is not None or indent != 0:
+                    raise ValueError("Unexpected network tree root")
+                root = node
+            else:
+                parent_indent, parent = stack[-1]
+                if indent != parent_indent + 2 or parent.text:
+                    raise ValueError("Unexpected network tree nesting")
+                parent.append(node)
+                seen_content.add(parent)
+            stack.append((indent, node))
+            continue
+        if not stack:
+            raise ValueError("Network tree record outside an element")
+        parent_indent, node = stack[-1]
+        attribute = TREE_ATTR.fullmatch(record)
+        content = TREE_TEXT.fullmatch(record)
+        if attribute:
+            name, quoted, typed, raw = attribute.groups()
+            value = quoted or typed
+            if (indent != parent_indent + 1 or node in seen_content
+                    or name in node.attrib or (raw is not None and raw != value)):
+                raise ValueError("Unexpected or ambiguous network attribute")
+            node.set(name, value)
+        elif content:
+            if indent != parent_indent + 2 or node in seen_content or node.tag != "domain":
+                raise ValueError("Unexpected or ambiguous network character data")
+            node.text = content.group(1)
+            seen_content.add(node)
+        else:
+            raise ValueError("Unknown AAPT2 network tree record: " + record[:120])
+    if root is None:
+        raise ValueError("Empty compiled network tree")
+    return root
+
+
+def reconcile_network_xml(analyzer_xml, tree_dump):
+    """Check both decoders agree on structure and attributes.
+
+    Only missing element text may be recovered from the actual compiled
+    AAPT2 tree. Conflicting text or unexpected nodes never pass.
+    """
+    baseline = ET.fromstring(analyzer_xml)
+    tree = parse_network_tree(tree_dump)
+
+    def compare(a, b):
+        if a.tag != b.tag or a.attrib != b.attrib or len(a) != len(b):
+            raise ValueError("Compiled network decoders disagree on structure or attributes")
+        if (a.tail or "").strip():
+            raise ValueError("Unexpected network text between elements")
+        if (a.text or "").strip() and (a.text or "").strip() != (b.text or "").strip():
+            raise ValueError("Compiled network decoders disagree on character data")
+        for child_a, child_b in zip(a, b):
+            compare(child_a, child_b)
+
+    compare(baseline, tree)
+    return ET.tostring(tree, encoding="unicode")
+
+
+def decode_policy_resource(analyzer, aapt2, apk, key, path):
+    xml = decode_resource(analyzer, apk, path)
+    if key == "networkSecurityConfig":
+        dump = run(aapt2, "dump", "xmltree", "--file", path, str(apk))
+        return reconcile_network_xml(xml, dump)
+    return xml
+
 def inspect_variants(manifest_text, variants):
     """Audit all configurations, not just the default resource values."""
     keys = list(RESOURCES)
@@ -301,7 +400,7 @@ def main():
             canonical, paths = resolve_resource_bindings(manifest_text, table_dump, archive.namelist())
         report["resolved_policy_resources"] = paths
         variants = {
-            key: {config: decode_resource(analyzer, args.apk, path)
+            key: {config: decode_policy_resource(analyzer, aapt2, args.apk, key, path)
                   for config, path in values.items()}
             for key, values in paths.items()
         }

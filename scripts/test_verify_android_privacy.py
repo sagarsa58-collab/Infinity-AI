@@ -1,5 +1,5 @@
 import unittest
-from verify_android_privacy import DOMAINS, inspect, inspect_variants, resolve_resource_bindings
+from verify_android_privacy import DOMAINS, inspect, inspect_variants, resolve_resource_bindings, reconcile_network_xml, parse_network_tree
 
 M = """<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pocketpalai">
 <uses-permission android:name="android.permission.INTERNET"/>
@@ -176,6 +176,83 @@ class ResourceBindingTests(unittest.TestCase):
         }
         errors = inspect_variants(canonical, variants)["errors"]
         self.assertTrue(any("networkSecurityConfig (v35)" in e for e in errors))
+
+# Representative AAPT2 XmlPrinter records from the documented tree
+# grammar. The Android runner must still validate a real compiled APK.
+NETWORK_TREE = """E: network-security-config (line=2)
+  E: base-config (line=3)
+   A: cleartextTrafficPermitted=false
+  E: domain-config (line=5)
+   A: cleartextTrafficPermitted="true" (Raw: "true")
+    E: domain (line=6)
+     A: includeSubdomains=false
+      T: 'localhost'
+    E: domain (line=7)
+     A: includeSubdomains=false
+      T: '127.0.0.1'
+    E: domain (line=8)
+     A: includeSubdomains=false
+      T: '::1'
+"""
+EMPTY_NETWORK = NETWORK.replace(">localhost<", "><").replace(">127.0.0.1<", "><").replace(">::1<", "><")
+
+
+class CompiledNetworkTests(unittest.TestCase):
+    def audit(self, tree=NETWORK_TREE, xml=EMPTY_NETWORK):
+        return inspect(M, MODERN, LEGACY, reconcile_network_xml(xml, tree))
+
+    def test_actual_tree_restores_omitted_text(self):
+        report = self.audit()
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["cleartext_exceptions"], ["127.0.0.1", "::1", "localhost"])
+
+    def test_preserved_text_also_matches(self):
+        self.assertEqual(self.audit(xml=NETWORK)["errors"], [])
+
+    def test_remote_domain_fails_even_when_xml_renderer_omits_text(self):
+        self.assertTrue(self.audit(tree=NETWORK_TREE.replace("'localhost'", "'evil.example'"))["errors"])
+
+    def test_missing_text_fails(self):
+        self.assertTrue(self.audit(tree=NETWORK_TREE.replace("      T: 'localhost'\n", ""))["errors"])
+
+    def test_duplicate_domain_fails(self):
+        self.assertTrue(self.audit(tree=NETWORK_TREE.replace("'localhost'", "'127.0.0.1'"))["errors"])
+
+    def test_disagreeing_text_fails(self):
+        with self.assertRaisesRegex(ValueError, "disagree on character data"):
+            self.audit(tree=NETWORK_TREE.replace("'localhost'", "'evil.example'"), xml=NETWORK)
+
+    def test_disagreeing_attributes_fail(self):
+        with self.assertRaisesRegex(ValueError, "disagree on structure"):
+            self.audit(tree=NETWORK_TREE.replace("cleartextTrafficPermitted=false", "cleartextTrafficPermitted=true"))
+
+    def test_raw_typed_value_disagreement_fails(self):
+        with self.assertRaisesRegex(ValueError, "ambiguous network attribute"):
+            self.audit(tree=NETWORK_TREE.replace('Raw: "true"', 'Raw: "false"'))
+
+    def test_unrecognized_record_fails(self):
+        with self.assertRaisesRegex(ValueError, "Unknown AAPT2"):
+            self.audit(tree=NETWORK_TREE + "    N: dns=urn:unknown\n")
+
+    def test_disallowed_nested_element_fails(self):
+        child = '<trust-anchors/>'
+        nested_xml = NETWORK.replace(">localhost</domain>", ">localhost" + child + "</domain>")
+        self.assertTrue(inspect(M, MODERN, LEGACY, nested_xml)["errors"])
+
+    def test_extra_base_attribute_fails(self):
+        self.assertTrue(inspect(M, MODERN, LEGACY, NETWORK.replace("<base-config ", '<base-config extra="true" '))["errors"])
+
+    def test_wrong_character_data_indentation_fails(self):
+        with self.assertRaisesRegex(ValueError, "ambiguous network character data"):
+            self.audit(tree=NETWORK_TREE.replace("      T: 'localhost'", "     T: 'localhost'"))
+
+    def test_multiple_text_records_fail(self):
+        with self.assertRaisesRegex(ValueError, "ambiguous network character data"):
+            self.audit(tree=NETWORK_TREE.replace("      T: 'localhost'", "      T: 'localhost'\n      T: 'evil.example'"))
+
+    def test_empty_tree_fails(self):
+        with self.assertRaisesRegex(ValueError, "Empty compiled network tree"):
+            parse_network_tree("")
 
 
 if __name__ == "__main__":
