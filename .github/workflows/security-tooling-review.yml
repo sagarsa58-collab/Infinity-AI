@@ -1,0 +1,120 @@
+name: Security tooling review
+
+on:
+  push:
+    branches:
+      - security-tooling-review
+
+permissions:
+  contents: read
+
+jobs:
+  test-review-helpers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s security-tooling -v
+
+  osv-lockfiles:
+    runs-on: ubuntu-latest
+    needs: test-review-helpers
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch exact OSV-Scanner release and verify digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 security-tooling/scan_review.py osv-install "$RUNNER_TEMP/osv-review"
+      - name: Scan both Yarn lockfiles without installing dependencies
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/osv-review"
+          test -s yarn.lock && test -s e2e/yarn.lock
+          : > "$D/empty.toml"
+          status=0
+          "$D/osv-scanner" scan source --config="$D/empty.toml" --all-packages --format=json --output="$D/report.json" --lockfile=yarn.lock --lockfile=e2e/yarn.lock >"$D/scan.log" 2>&1 || status=$?
+          python3 security-tooling/scan_review.py osv-summary "$D/report.json" "$status" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Remove temporary scanner and reports
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/osv-review"
+
+  gitleaks-history:
+    runs-on: ubuntu-latest
+    needs: test-review-helpers
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch exact Gitleaks release and verify digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 security-tooling/scan_review.py gitleaks-install "$RUNNER_TEMP/gitleaks-review"
+      - name: Scan repository history without printing or uploading secrets
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/gitleaks-review"
+          printf '[extend]\nuseDefault = true\n' > "$D/config.toml"
+          : > "$D/empty.ignore"
+          status=0
+          "$D/gitleaks" git --log-opts=--all --config="$D/config.toml" --gitleaks-ignore-path="$D/empty.ignore" --redact=100 --exit-code=23 --no-banner --report-format=json --report-path="$D/report.json" . >"$D/scan.log" 2>&1 || status=$?
+          python3 security-tooling/scan_review.py gitleaks-summary "$D/report.json" "$status" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Remove temporary scanner and reports
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/gitleaks-review"
+
+  mobsf-historical-baseline:
+    runs-on: ubuntu-latest
+    needs: test-review-helpers
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download pinned historical CI artifact and check archive hash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/mobsf-review"
+          mkdir -m 700 "$D"
+          gh api repos/sagarsa58-collab/Infinity-AI/actions/artifacts/17839123032/zip > "$D/archive.zip"
+          python3 security-tooling/scan_review.py apk "$D/archive.zip" "$D/baseline.apk"
+      - name: Static analysis in network-isolated container
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/mobsf-review"
+          IMAGE=opensecurity/mobile-security-framework-mobsf@sha256:76298df5a4fbd78e24a098e083249b92b90866ed4612941fa34cd3a830188b9c
+          docker pull --platform linux/amd64 "$IMAGE"
+          MOBSF_API_KEY=$(openssl rand -hex 32)
+          echo "::add-mask::$MOBSF_API_KEY"
+          export MOBSF_API_KEY
+          docker run -d --name infinity-mobsf-review --network none --cap-drop ALL --security-opt no-new-privileges -e MOBSF_API_KEY "$IMAGE" >/dev/null
+          unset MOBSF_API_KEY
+          for i in $(seq 1 60); do
+            if docker exec infinity-mobsf-review curl -fsS http://127.0.0.1:8000/login/ >/dev/null 2>&1; then break; fi
+            sleep 5
+          done
+          docker exec infinity-mobsf-review curl -fsS http://127.0.0.1:8000/login/ >/dev/null
+          docker cp "$D/baseline.apk" infinity-mobsf-review:/tmp/baseline.apk
+          docker exec infinity-mobsf-review sh -c 'curl -fsS -H "Authorization: $MOBSF_API_KEY" -F "file=@/tmp/baseline.apk" http://127.0.0.1:8000/api/v1/upload' >"$D/upload.json"
+          HASH=$(python3 -c 'import json,sys,re; h=json.load(open(sys.argv[1]))["hash"]; assert re.fullmatch("[0-9a-f]{32}",h); print(h)' "$D/upload.json")
+          docker exec infinity-mobsf-review sh -c 'curl -fsS --max-time 1200 -H "Authorization: $MOBSF_API_KEY" --data-urlencode "hash=$1" http://127.0.0.1:8000/api/v1/scan' sh "$HASH" >"$D/scan.json"
+          docker exec infinity-mobsf-review sh -c 'curl -fsS --max-time 120 -H "Authorization: $MOBSF_API_KEY" --data-urlencode "hash=$1" http://127.0.0.1:8000/api/v1/report_json' sh "$HASH" >"$D/report.json"
+          python3 security-tooling/scan_review.py mobsf-summary "$D/report.json" "$D/baseline.apk" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Delete container, APK and raw reports
+        if: always()
+        run: |
+          docker rm -fv infinity-mobsf-review >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/mobsf-review"
