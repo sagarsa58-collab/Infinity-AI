@@ -1,0 +1,30 @@
+name: Compare proposed dependency advisory coverage
+on:
+  push:
+    branches: [dependency-advisory-compare]
+permissions:
+  contents: read
+jobs:
+  lockfile-comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: python3 -m unittest discover -s dependency-advisory-compare -v
+      - name: Verify exact previously reviewed OSV scanner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 security-tooling/scan_review.py osv-install "$RUNNER_TEMP/compare-scanner"
+          echo '57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  '"$RUNNER_TEMP/compare-scanner/osv-scanner" | sha256sum -c
+      - name: Compare pinned parent and candidate lockfiles without installing
+        run: |
+          set -euo pipefail
+          python3 dependency-advisory-compare/compare_advisories.py "$RUNNER_TEMP/compare-scanner/osv-scanner" "$RUNNER_TEMP/compare-lockfiles" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Clean temporary files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/compare-scanner" "$RUNNER_TEMP/compare-lockfiles"
