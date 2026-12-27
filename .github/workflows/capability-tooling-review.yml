@@ -1,0 +1,130 @@
+name: Capability and security findings review
+
+on:
+  push:
+    branches:
+      - capability-tooling-review
+
+permissions:
+  contents: read
+
+jobs:
+  helper-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s capability-review -v
+  aar-candidates:
+    runs-on: ubuntu-latest
+    needs: helper-tests
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: [sqlcipher, litert]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify published AAR and inspect native ABI layout (no execution)
+        env:
+          CANDIDATE: ${{ matrix.candidate }}
+        run: |
+          set -euo pipefail
+          python3 capability-review/review_candidates.py "$CANDIDATE" "$RUNNER_TEMP/aar-review" | tee -a "$GITHUB_STEP_SUMMARY"
+  vector-retrieval:
+    runs-on: ubuntu-latest
+    needs: helper-tests
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download hash-pinned wheel without dependencies
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/vec-review"
+          mkdir -m 700 "$D"
+          echo 'sqlite-vec==0.1.9 --hash=sha256:1515727990b49e79bcaf75fdee2ffc7d461f8b66905013231251f1c8938e7786' > "$D/requirements.txt"
+          python3 -m pip download --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps --dest "$D" -r "$D/requirements.txt"
+          python3 -m venv "$D/venv"
+          "$D/venv/bin/python" -m pip install --no-index --find-links "$D" --no-deps --require-hashes -r "$D/requirements.txt"
+      - name: Test actual vector extension in memory on synthetic data
+        env:
+          HF_HUB_OFFLINE: '1'
+        run: '"$RUNNER_TEMP/vec-review/venv/bin/python" capability-review/vector_smoke.py'
+  model-evaluation-candidate:
+    runs-on: ubuntu-latest
+    needs: helper-tests
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Inspect pinned evaluation harness wheel without executing it
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/model-eval-review"
+          mkdir -m 700 "$D"
+          echo 'lm-eval==0.4.13 --hash=sha256:5daaa1973bf874005f64f28d3834b875f6886f0d6475878e6a6c821994a5286a' > "$D/requirements.txt"
+          python3 -m pip download --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps --dest "$D" -r "$D/requirements.txt"
+          python3 capability-review/review_candidates.py lm-eval "$D/lm_eval-0.4.13-py3-none-any.whl" | tee -a "$GITHUB_STEP_SUMMARY"
+  osv-scope-triage:
+    runs-on: ubuntu-latest
+    needs: helper-tests
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch verified scanner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 security-tooling/scan_review.py osv-install "$RUNNER_TEMP/osv-review"
+      - name: Compare application and test-only lockfile advisory coverage separately
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/osv-review"
+          echo '57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  '"$D/osv-scanner" | sha256sum -c
+          : > "$D/empty.toml"
+          overall=0
+          for lock in yarn.lock e2e/yarn.lock; do
+            status=0
+            "$D/osv-scanner" scan source --config="$D/empty.toml" --all-packages --format=json --output="$D/report.json" --lockfile="$lock" >"$D/scan.log" 2>&1 || status=$?
+            python3 security-tooling/scan_review.py osv-summary "$D/report.json" "$status" > "$D/summary.json"
+            python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); print(json.dumps({"scope":sys.argv[2],"packages_reported":a["packages_reported"],"distinct_advisories":a["distinct_advisories"]}))' "$D/summary.json" "$lock" | tee -a "$GITHUB_STEP_SUMMARY"
+            test "$status" -eq 0 || overall=1
+          done
+          exit "$overall"
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/osv-review"
+  gitleaks-current-tree:
+    runs-on: ubuntu-latest
+    needs: helper-tests
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch verified scanner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 security-tooling/scan_review.py gitleaks-install "$RUNNER_TEMP/gitleaks-review"
+      - name: Scan current tracked source without exposing raw findings
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/gitleaks-review"
+          echo '79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e  '"$D/gitleaks_8.30.0_linux_x64.tar.gz" | sha256sum -c
+          printf '[extend]\nuseDefault = true\n' > "$D/config.toml"
+          : > "$D/empty.ignore"
+          mkdir -m 700 "$D/tree"
+          git archive HEAD | tar -x -C "$D/tree"
+          status=0
+          "$D/gitleaks" dir --config="$D/config.toml" --gitleaks-ignore-path="$D/empty.ignore" --redact=100 --exit-code=23 --no-banner --report-format=json --report-path="$D/report.json" "$D/tree" >"$D/scan.log" 2>&1 || status=$?
+          python3 security-tooling/scan_review.py gitleaks-summary "$D/report.json" "$status" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/gitleaks-review"
