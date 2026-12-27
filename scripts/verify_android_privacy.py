@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -159,16 +160,122 @@ def run(*args):
     return subprocess.run(args, check=True, capture_output=True, text=True,
                           timeout=180).stdout
 
-def decode_resource(analyzer, apk, name):
-    path = "res/xml/" + name + ".xml"
-    with zipfile.ZipFile(apk) as z:
-        if path not in z.namelist():
-            raise ValueError("Missing compiled APK resource: " + path)
-    # Some versions of the analyzer accept only a leading slash on ZIP paths.
+# AAPT2 can shorten compiled file names, so the ZIP path is not a
+# trustworthy way to identify the policy referenced by AndroidManifest.xml.
+# Resolve manifest IDs through the APK's own resource table, requiring the
+# expected package, type, resource name and every configuration's file.
+PACKAGE_LINE = re.compile(r"^\s*Package name=(\S+) id=(?:0x)?([0-9a-fA-F]+)\s*$")
+RESOURCE_LINE = re.compile(
+    r"^(\s*)(?:spec )?resource (0x[0-9a-fA-F]{8}) (\S+)(?:\s+.*)?$"
+)
+FILE_VALUE = re.compile(
+    r"^\(([^)]*)\)\s+\(file\)\s+(res/[A-Za-z0-9_.\-/]+\.xml)(?:\s+type=XML)?$"
+)
+NUMERIC_REF = re.compile(r"^@(?:ref/)?(0x[0-9a-fA-F]{8})$")
+
+
+def parse_resource_table(dump):
+    """Read package-scoped entries and their value lines from aapt2 dump."""
+    entries = []
+    package = None
+    current = None
+    for line in dump.splitlines():
+        pkg = PACKAGE_LINE.match(line)
+        if pkg:
+            package = (pkg.group(1), int(pkg.group(2), 16))
+            current = None
+            continue
+        match = RESOURCE_LINE.match(line)
+        if match:
+            current = {
+                "package": package, "id": int(match.group(2), 16),
+                "name": match.group(3), "indent": len(match.group(1)),
+                "values": [],
+            }
+            entries.append(current)
+            continue
+        if current is not None and line.strip():
+            if len(line) - len(line.lstrip()) > current["indent"]:
+                current["values"].append(line.strip())
+            else:
+                current = None
+    return entries
+
+
+def resolve_resource_bindings(manifest_text, table_dump, archive_names):
+    """Validate actual manifest references and all mapped ZIP file paths.
+
+    Returns a canonical manifest plus a mapping of attribute to configuration
+    and path. Reject missing, aliased, ambiguous or non-XML resources.
+    """
+    manifest = ET.fromstring(manifest_text)
+    application = manifest.find("application")
+    if manifest.tag != "manifest" or application is None or manifest.get("package") != EXPECTED_PACKAGE:
+        raise ValueError("Unexpected package or missing application in compiled manifest")
+    entries = parse_resource_table(table_dump)
+    paths = {}
+    for key, name in RESOURCES.items():
+        binding = attr(application, key)
+        logical = "xml/" + name
+        candidates = [
+            e for e in entries
+            if e["package"] is not None and e["package"][0] == EXPECTED_PACKAGE
+            and e["name"] in (logical, EXPECTED_PACKAGE + ":" + logical)
+        ]
+        if len(candidates) != 1:
+            raise ValueError("Missing or ambiguous resource-table entry: " + logical)
+        entry = candidates[0]
+        if entry["id"] >> 24 != entry["package"][1]:
+            raise ValueError("Resource ID does not belong to expected package: " + logical)
+        if sum(e["id"] == entry["id"] for e in entries) != 1:
+            raise ValueError("Duplicate or ambiguous resource ID: " + logical)
+        ref = NUMERIC_REF.fullmatch(binding or "")
+        if binding not in ("@" + logical, "@" + EXPECTED_PACKAGE + ":" + logical):
+            if ref is None or int(ref.group(1), 16) != entry["id"]:
+                raise ValueError("Absent or unexpected compiled resource binding: " + key)
+        variants = {}
+        for value in entry["values"]:
+            match = FILE_VALUE.fullmatch(value)
+            if not match:
+                raise ValueError("Non-file or unknown resource value for " + logical + ": " + value)
+            config, path = match.groups()
+            if config in variants:
+                raise ValueError("Duplicate resource configuration for " + logical)
+            if ".." in Path(path).parts or archive_names.count(path) != 1:
+                raise ValueError("Missing or ambiguous compiled APK resource: " + path)
+            variants[config] = path
+        if "" not in variants:
+            raise ValueError("Missing default resource configuration: " + logical)
+        paths[key] = variants
+        # Canonicalize only after proving the original ID/name and file mapping.
+        application.set(ANDROID + key, "@" + logical)
+    return ET.tostring(manifest, encoding="unicode"), paths
+
+
+def decode_resource(analyzer, apk, path):
     try:
         return run(analyzer, "resources", "xml", "--file", "/" + path, str(apk))
     except subprocess.CalledProcessError:
         return run(analyzer, "resources", "xml", "--file", path, str(apk))
+
+
+def inspect_variants(manifest_text, variants):
+    """Audit all configurations, not just the default resource values."""
+    keys = list(RESOURCES)
+    defaults = [variants[key][""] for key in keys]
+    report = inspect(manifest_text, *defaults)
+    errors = list(report["errors"])
+    for index, key in enumerate(keys):
+        for config, text in variants[key].items():
+            if config == "":
+                continue
+            values = defaults.copy()
+            values[index] = text
+            result = inspect(manifest_text, *values)
+            errors.extend(f"{key} ({config}): {error}" for error in result["errors"] if error not in report["errors"])
+    report["errors"] = errors
+    return report
+
 
 def main():
     p = argparse.ArgumentParser()
@@ -188,13 +295,17 @@ def main():
         application = ET.fromstring(manifest_text).find("application")
         if application is not None:
             report["compiled_resource_bindings"] = {key: attr(application, key) for key in RESOURCES}
+        aapt2 = sdk_tool("aapt2", "build-tools")
+        table_dump = run(aapt2, "dump", "resources", str(args.apk))
         with zipfile.ZipFile(args.apk) as archive:
-            report["compiled_resource_paths"] = sorted(name for name in archive.namelist()
-                                                       if name.startswith("res/") and name.endswith(".xml"))
-        report.update(inspect(manifest_text,
-                              decode_resource(analyzer, args.apk, RESOURCES["dataExtractionRules"]),
-                              decode_resource(analyzer, args.apk, RESOURCES["fullBackupContent"]),
-                              decode_resource(analyzer, args.apk, RESOURCES["networkSecurityConfig"])))
+            canonical, paths = resolve_resource_bindings(manifest_text, table_dump, archive.namelist())
+        report["resolved_policy_resources"] = paths
+        variants = {
+            key: {config: decode_resource(analyzer, args.apk, path)
+                  for config, path in values.items()}
+            for key, values in paths.items()
+        }
+        report.update(inspect_variants(canonical, variants))
         if not report["errors"]:
             report["status"] = "passed"
     except (OSError, RuntimeError, ValueError, ET.ParseError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:

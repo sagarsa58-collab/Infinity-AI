@@ -1,5 +1,5 @@
 import unittest
-from verify_android_privacy import DOMAINS, inspect
+from verify_android_privacy import DOMAINS, inspect, inspect_variants, resolve_resource_bindings
 
 M = """<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pocketpalai">
 <uses-permission android:name="android.permission.INTERNET"/>
@@ -66,6 +66,117 @@ class PolicyTests(unittest.TestCase):
     def test_exported_third_party_reported(self):
         result = self.audit(manifest=M.replace('</application>', '<receiver android:name="com.vendor.Receiver" android:exported="true"/></application>'))
         self.assertEqual(len(result["exported_components_for_review"]), 2)
+
+# Representative AAPT2 table and the exact manifest ID format observed in CI.
+TABLE = """Binary APK
+Package name=com.pocketpalai id=7f
+  type xml id=14 entryCount=4
+    resource 0x7f140000 xml/backup_rules_12_plus
+      () (file) res/-1.xml type=XML
+      (v35) (file) res/4B.xml type=XML
+    resource 0x7f140001 xml/backup_rules_legacy
+      () (file) res/-5.xml type=XML
+    resource 0x7f140009 xml/network_security_config
+      () (file) res/21.xml type=XML
+    resource 0x7f140010 xml/unrelated
+      () (file) res/other.xml type=XML
+"""
+NAMES = ["res/-1.xml", "res/4B.xml", "res/-5.xml", "res/21.xml", "res/other.xml"]
+NUMERIC_M = M.replace("@xml/backup_rules_12_plus", "@ref/0x7f140000").replace(
+    "@xml/backup_rules_legacy", "@ref/0x7f140001").replace(
+    "@xml/network_security_config", "@ref/0x7f140009")
+
+
+class ResourceBindingTests(unittest.TestCase):
+    def resolve(self, manifest=NUMERIC_M, table=TABLE, names=NAMES):
+        return resolve_resource_bindings(manifest, table, names)
+
+    def test_shortened_file_paths_with_manifest_ids(self):
+        canonical, paths = self.resolve()
+        self.assertEqual(paths["dataExtractionRules"], {"": "res/-1.xml", "v35": "res/4B.xml"})
+        self.assertEqual(paths["fullBackupContent"], {"": "res/-5.xml"})
+        self.assertEqual(paths["networkSecurityConfig"], {"": "res/21.xml"})
+        self.assertEqual(inspect(canonical, MODERN, LEGACY, NETWORK)["errors"], [])
+
+    def test_symbolic_manifest_reference_resolves_too(self):
+        _, paths = self.resolve(manifest=M)
+        self.assertEqual(paths["networkSecurityConfig"], {"": "res/21.xml"})
+
+    def test_swapped_id_rejected_even_if_expected_policy_exists(self):
+        with self.assertRaisesRegex(ValueError, "unexpected compiled resource binding"):
+            self.resolve(manifest=NUMERIC_M.replace("@ref/0x7f140000", "@ref/0x7f140010"))
+
+    def test_wrong_package_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Missing or ambiguous resource-table entry"):
+            self.resolve(table=TABLE.replace("Package name=com.pocketpalai", "Package name=other.app"))
+
+    def test_wrong_package_id_rejected(self):
+        with self.assertRaisesRegex(ValueError, "does not belong"):
+            self.resolve(table=TABLE.replace("id=7f", "id=80"))
+
+    def test_missing_binding_rejected(self):
+        with self.assertRaisesRegex(ValueError, "unexpected compiled resource binding"):
+            self.resolve(manifest=NUMERIC_M.replace('android:networkSecurityConfig="@ref/0x7f140009"', ""))
+
+    def test_missing_archive_file_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Missing or ambiguous compiled APK resource"):
+            self.resolve(names=[n for n in NAMES if n != "res/4B.xml"])
+
+    def test_duplicate_archive_file_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Missing or ambiguous compiled APK resource"):
+            self.resolve(names=NAMES + ["res/-1.xml"])
+
+    def test_duplicate_resource_table_name_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Missing or ambiguous resource-table entry"):
+            self.resolve(table=TABLE.replace("xml/unrelated", "xml/backup_rules_12_plus"))
+
+    def test_duplicate_resource_table_id_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Duplicate or ambiguous resource ID"):
+            self.resolve(table=TABLE.replace("0x7f140010", "0x7f140000"))
+
+    def test_resource_alias_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Non-file or unknown resource value"):
+            self.resolve(table=TABLE.replace("(file) res/-1.xml type=XML", "(reference) 0x7f140010"))
+
+    def test_missing_default_configuration_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Missing default resource configuration"):
+            self.resolve(table=TABLE.replace("() (file) res/-1.xml", "(v34) (file) res/-1.xml"))
+
+    def test_duplicate_configuration_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Duplicate resource configuration"):
+            self.resolve(table=TABLE.replace("(v35) (file) res/4B.xml", "() (file) res/4B.xml"))
+
+    def test_unexpected_value_format_is_fail_closed(self):
+        with self.assertRaisesRegex(ValueError, "Non-file or unknown resource value"):
+            self.resolve(table=TABLE.replace("(file) res/4B.xml type=XML", "(file) res/4B.xml type=PNG"))
+
+    def test_qualified_names(self):
+        _, paths = self.resolve(table=TABLE.replace(" xml/", " com.pocketpalai:xml/"))
+        self.assertEqual(paths["networkSecurityConfig"], {"": "res/21.xml"})
+
+    def test_all_configurations_audited(self):
+        canonical, _ = self.resolve()
+        variants = {
+            "dataExtractionRules": {"": MODERN, "v35": MODERN},
+            "fullBackupContent": {"": LEGACY},
+            "networkSecurityConfig": {"": NETWORK},
+        }
+        self.assertEqual(inspect_variants(canonical, variants)["errors"], [])
+        variants["dataExtractionRules"]["v35"] = MODERN.replace(
+            '<exclude domain="root" path="."/>', "")
+        errors = inspect_variants(canonical, variants)["errors"]
+        self.assertTrue(any("dataExtractionRules (v35)" in e for e in errors))
+
+    def test_insecure_network_variant_rejected(self):
+        canonical, _ = self.resolve()
+        variants = {
+            "dataExtractionRules": {"": MODERN},
+            "fullBackupContent": {"": LEGACY},
+            "networkSecurityConfig": {"": NETWORK, "v35": NETWORK.replace("localhost", "example.com")},
+        }
+        errors = inspect_variants(canonical, variants)["errors"]
+        self.assertTrue(any("networkSecurityConfig (v35)" in e for e in errors))
+
 
 if __name__ == "__main__":
     unittest.main()
