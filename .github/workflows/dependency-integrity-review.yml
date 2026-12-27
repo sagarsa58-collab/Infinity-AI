@@ -1,0 +1,25 @@
+name: Dependency integrity review (read only)
+
+on:
+  push:
+    branches:
+      - dependency-integrity-review
+
+permissions:
+  contents: read
+
+jobs:
+  audit-candidates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out audit code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test dependency integrity checker
+        working-directory: dependency-review
+        run: python3 -m unittest -v
+      - name: Compare registry metadata and tarballs with reviewed lockfile entries
+        working-directory: dependency-review
+        run: python3 verify_dependency_candidates.py --candidates dependency-candidates.json
