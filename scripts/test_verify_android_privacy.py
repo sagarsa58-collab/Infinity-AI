@@ -195,6 +195,10 @@ NETWORK_TREE = """E: network-security-config (line=2)
       T: '::1'
 """
 EMPTY_NETWORK = NETWORK.replace(">localhost<", "><").replace(">127.0.0.1<", "><").replace(">::1<", "><")
+WIDE_NETWORK_TREE = "\n".join(
+    " " * (2 * (len(line) - len(line.lstrip(" ")))) + line.lstrip(" ")
+    for line in NETWORK_TREE.splitlines()
+) + "\n"
 
 
 class CompiledNetworkTests(unittest.TestCase):
@@ -208,6 +212,33 @@ class CompiledNetworkTests(unittest.TestCase):
 
     def test_preserved_text_also_matches(self):
         self.assertEqual(self.audit(xml=NETWORK)["errors"], [])
+
+    def test_two_space_sdk_printer(self):
+        report = self.audit(tree=WIDE_NETWORK_TREE)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["cleartext_exceptions"], ["127.0.0.1", "::1", "localhost"])
+
+    def test_two_space_sdk_remote_domain_fails(self):
+        self.assertTrue(self.audit(tree=WIDE_NETWORK_TREE.replace("'localhost'", "'evil.example'"))["errors"])
+
+    def test_two_space_sdk_missing_domain_text_fails(self):
+        self.assertTrue(self.audit(tree=WIDE_NETWORK_TREE.replace("            T: 'localhost'\n", ""))["errors"])
+
+    def test_mixed_tree_indentation_fails(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected network tree nesting"):
+            self.audit(tree=WIDE_NETWORK_TREE.replace("    E: domain-config", "  E: domain-config"))
+
+    def test_two_space_sdk_wrong_attribute_indentation_fails(self):
+        with self.assertRaisesRegex(ValueError, "ambiguous network attribute"):
+            self.audit(tree=WIDE_NETWORK_TREE.replace("          A: includeSubdomains", "         A: includeSubdomains"))
+
+    def test_two_space_sdk_wrong_text_indentation_fails(self):
+        with self.assertRaisesRegex(ValueError, "ambiguous network character data"):
+            self.audit(tree=WIDE_NETWORK_TREE.replace("            T: 'localhost'", "           T: 'localhost'"))
+
+    def test_two_space_sdk_decoder_disagreement_fails(self):
+        with self.assertRaisesRegex(ValueError, "disagree on character data"):
+            self.audit(tree=WIDE_NETWORK_TREE.replace("'localhost'", "'evil.example'"), xml=NETWORK)
 
     def test_remote_domain_fails_even_when_xml_renderer_omits_text(self):
         self.assertTrue(self.audit(tree=NETWORK_TREE.replace("'localhost'", "'evil.example'"))["errors"])

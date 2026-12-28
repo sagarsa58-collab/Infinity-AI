@@ -58,6 +58,10 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v3
 
+      # Fail fast on real SDK formatting/compiled XML before the full app build.
+      - name: Test compiled Android privacy fixtures
+        run: python3 scripts/check_compiled_privacy_fixture.py
+
       # Cache node_modules
       - name: Cache node_modules
         uses: actions/cache@v3

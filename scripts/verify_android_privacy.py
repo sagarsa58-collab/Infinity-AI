@@ -282,6 +282,11 @@ def parse_network_tree(dump):
     root = None
     stack = []
     seen_content = set()
+    # Android 15/16 Printer.cpp emits two spaces per Indent(), while
+    # Android 17 emits one. XmlPrinter uses two Indent() calls for child
+    # elements/text and one for attributes. Choose a single width from
+    # the first root child and require it throughout the document.
+    width = None
     for line in dump.splitlines():
         if not line.strip():
             continue
@@ -298,8 +303,13 @@ def parse_network_tree(dump):
                 root = node
             else:
                 parent_indent, parent = stack[-1]
-                if indent != parent_indent + 2 or parent.text:
-                    raise ValueError("Unexpected network tree nesting")
+                if width is None and parent is root and indent in (2, 4):
+                    width = indent // 2
+                if width is None or indent != parent_indent + 2 * width or parent.text:
+                    raise ValueError(
+                        f"Unexpected network tree nesting (parent indent={parent_indent}, "
+                        f"child indent={indent}, indent width={width})"
+                    )
                 parent.append(node)
                 seen_content.add(parent)
             stack.append((indent, node))
@@ -312,12 +322,13 @@ def parse_network_tree(dump):
         if attribute:
             name, quoted, typed, raw = attribute.groups()
             value = quoted or typed
-            if (indent != parent_indent + 1 or node in seen_content
+            if (width is None or indent != parent_indent + width or node in seen_content
                     or name in node.attrib or (raw is not None and raw != value)):
                 raise ValueError("Unexpected or ambiguous network attribute")
             node.set(name, value)
         elif content:
-            if indent != parent_indent + 2 or node in seen_content or node.tag != "domain":
+            if (width is None or indent != parent_indent + 2 * width
+                    or node in seen_content or node.tag != "domain"):
                 raise ValueError("Unexpected or ambiguous network character data")
             node.text = content.group(1)
             seen_content.add(node)
