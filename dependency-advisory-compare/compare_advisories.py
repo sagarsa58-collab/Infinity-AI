@@ -18,6 +18,19 @@ CANDIDATES = {
 }
 CURRENT = "e1f781d9f08f60b410f937be710190de74651df7"
 LIMIT = 8 * 1024 * 1024
+UUID_OLD = b'''uuid@*, uuid@^13.0.0:
+  version "13.0.0"
+  resolved "https://registry.yarnpkg.com/uuid/-/uuid-13.0.0.tgz#263dc341b19b4d755eb8fe36b78d95a6b65707e8"
+  integrity sha512-XQegIaBTVUjSHliKqcnFqYypAd4S+WCYt5NIeRs6w/UAry7z8Y9j5ZwRRL4kzq9U3sD6v+85er9FvkEaBpji2w==
+'''
+# Provisional candidate pin verified against npm registry ECDSA signature
+# and tarball in read-only CI 52262556677. Still requires publisher,
+# published dependency metadata and runtime compatibility review.
+UUID_NEW = b'''uuid@*, uuid@^13.0.0:
+  version "13.0.2"
+  resolved "https://registry.yarnpkg.com/uuid/-/uuid-13.0.2.tgz#41bc9c07b12f665089c205f6507976adbdf84ff8"
+  integrity sha512-vzi9uRZ926x4XV73S/4qQaTwPXM2JBj6/6lI/byHH1jOpCzb0zDbfytgA9LcN/hzb2l7WQSQnxITOVx5un/wGw==
+'''
 
 
 def safe(value):
@@ -152,6 +165,15 @@ def staged_lock(baseline, patches):
         return lock, None
 
 
+def uuid_candidate(lock):
+    # Only replace the precisely reviewed dependency-free lock entry.
+    # Fail if it is absent, duplicated, or followed by dependency metadata.
+    needle = UUID_OLD + b"\n"
+    if lock.count(needle) != 1:
+        raise ValueError("Exact baseline uuid stanza not unique")
+    return lock.replace(needle, UUID_NEW + b"\n", 1)
+
+
 def main(scanner, work):
     work.mkdir(mode=0o700, exist_ok=False)
     (work / "empty.toml").touch()
@@ -208,6 +230,21 @@ def main(scanner, work):
                               for name in ("axios", "uuid", "zod")
                           },
                           "disposition": "read-only comparison; not an install or approval"},
+                         sort_keys=True), flush=True)
+        with_uuid, uuid_digest = scan_lock(uuid_candidate(lock), scanner, work, cache)
+        final_old, final_new = current["findings"], with_uuid["findings"]
+        print(json.dumps({"scope": "six exact patches plus provisional uuid lock candidate",
+                          "baseline_lockfile_sha256": current_digest,
+                          "combined_lockfile_sha256": uuid_digest,
+                          "pairs_removed": len(final_old - final_new),
+                          "pairs_added": len(final_new - final_old),
+                          "added_pairs": [list(pair) for pair in sorted(final_new - final_old)],
+                          "uuid_versions": sorted(with_uuid["versions"].get("uuid", [])),
+                          "priority_advisories_remaining": {
+                              name: sorted(a for p, a in final_new if p == name)
+                              for name in ("axios", "uuid", "zod")
+                          },
+                          "disposition": "hypothetical read-only lockfile, not a dependency upgrade"},
                          sort_keys=True), flush=True)
 
 

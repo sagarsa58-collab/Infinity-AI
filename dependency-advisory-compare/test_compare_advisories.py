@@ -1,5 +1,5 @@
 import unittest
-from compare_advisories import compare, read_report, staged_lock
+from compare_advisories import compare, read_report, staged_lock, uuid_candidate, UUID_OLD, UUID_NEW
 
 def report(versions, status):
     rows = [{"package": {"ecosystem": "npm", "name": n, "version": v},
@@ -48,5 +48,15 @@ class Tests(unittest.TestCase):
     def test_empty_patch_fails(self):
         with self.assertRaises(ValueError):
             staged_lock({"yarn.lock": b"x\n", "package.json": b"{}"}, [(23, b"")])
+
+    def test_exact_uuid_stanza(self):
+        self.assertEqual(uuid_candidate(b"header\n" + UUID_OLD + b"\nfooter\n"),
+                         b"header\n" + UUID_NEW + b"\nfooter\n")
+
+    def test_changed_or_duplicated_uuid_stanza_fails(self):
+        with self.assertRaises(ValueError):
+            uuid_candidate(UUID_OLD + b"  dependencies:\n    something x\n")
+        with self.assertRaises(ValueError):
+            uuid_candidate((UUID_OLD + b"\n") * 2)
 
 if __name__ == "__main__": unittest.main()
