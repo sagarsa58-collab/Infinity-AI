@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import struct
 import sys
 import tempfile
 
@@ -27,7 +28,15 @@ def b64(value, max_bytes):
 
 
 def fingerprint(der):
-    return "SHA256:" + base64.b64encode(hashlib.sha256(der).digest()).decode().rstrip("=")
+    # npm's public registry IDs use the SSH fingerprint of the P-256
+    # public key, not a hash of the DER SubjectPublicKeyInfo wrapper.
+    # Accept the canonical uncompressed named-curve P-256 SPKI only.
+    prefix = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+    if not der.startswith(prefix) or len(der) != len(prefix) + 65 or der[len(prefix)] != 4:
+        raise AuditError("Unexpected registry P-256 DER public key format")
+    values = (b"ecdsa-sha2-nistp256", b"nistp256", der[len(prefix):])
+    ssh = b"".join(struct.pack(">I", len(value)) + value for value in values)
+    return "SHA256:" + base64.b64encode(hashlib.sha256(ssh).digest()).decode().rstrip("=")
 
 
 def verify_signature(candidate, metadata, keys, now):
