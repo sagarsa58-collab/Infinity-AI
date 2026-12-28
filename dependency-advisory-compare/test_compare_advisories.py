@@ -1,5 +1,5 @@
 import unittest
-from compare_advisories import compare, read_report
+from compare_advisories import compare, read_report, staged_lock
 
 def report(versions, status):
     rows = [{"package": {"ecosystem": "npm", "name": n, "version": v},
@@ -33,5 +33,20 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError): compare(a,b,"axios")
     def test_bad_identifier_fails(self):
         with self.assertRaises(ValueError): report([("axios","1.22.0",["<bad>"])],1)
+
+    def test_exact_current_context(self):
+        baseline = {"yarn.lock": b"before\nold\nafter\n", "package.json": b"{}\n"}
+        patch = b"diff --git a/yarn.lock b/yarn.lock\n--- a/yarn.lock\n+++ b/yarn.lock\n@@ -1,3 +1,3 @@\n before\n-old\n+new\n after\n"
+        self.assertEqual(staged_lock(baseline, [(23, patch)]), (b"before\nnew\nafter\n", None))
+        self.assertEqual(baseline["yarn.lock"], b"before\nold\nafter\n")
+
+    def test_conflicting_combination_never_produces_result(self):
+        baseline = {"yarn.lock": b"before\nold\nafter\n", "package.json": b"{}\n"}
+        patch = b"diff --git a/yarn.lock b/yarn.lock\n--- a/yarn.lock\n+++ b/yarn.lock\n@@ -1,3 +1,3 @@\n before\n-old\n+new\n after\n"
+        self.assertEqual(staged_lock(baseline, [(23, patch), (24, patch)]), (None, 24))
+
+    def test_empty_patch_fails(self):
+        with self.assertRaises(ValueError):
+            staged_lock({"yarn.lock": b"x\n", "package.json": b"{}"}, [(23, b"")])
 
 if __name__ == "__main__": unittest.main()
