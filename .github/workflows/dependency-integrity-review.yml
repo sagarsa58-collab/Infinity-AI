@@ -20,6 +20,6 @@ jobs:
       - name: Test dependency integrity checker
         working-directory: dependency-review
         run: python3 -m unittest -v
-      - name: Compare registry metadata and tarballs with reviewed lockfile entries
+      - name: Verify registry signatures and tarball integrity (no installs)
         working-directory: dependency-review
-        run: python3 verify_dependency_candidates.py --candidates dependency-candidates.json
+        run: python3 verify_registry_signatures.py
