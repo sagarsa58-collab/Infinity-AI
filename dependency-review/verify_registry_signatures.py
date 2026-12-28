@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from verify_dependency_candidates import (
-    AuditError, REGISTRY, MAX_META, MAX_TARBALL, get, strict_json, urls, verify,
+    AuditError, REGISTRY, MAX_META, MAX_TARBALL, get, strict_json, urls, verify, inspect_tarball,
 )
 
 MAX_KEYS = 128 * 1024
@@ -125,10 +125,19 @@ def main():
                 raise AuditError("Unexpected signed registry tarball URL")
             raw = get(tar_url, MAX_TARBALL)
             integrity = verify(candidate, meta, raw)
+            manifest, _ = inspect_tarball(raw)
+            dependency_fields = ("dependencies", "optionalDependencies", "peerDependencies")
+            dependency_metadata = {field: manifest.get(field, {}) for field in dependency_fields}
+            if any(dependency_metadata[field] != meta.get(field, {}) for field in dependency_fields):
+                raise AuditError("Registry and tarball dependency metadata disagree")
+            if candidate["name"] == "uuid" and candidate["version"] == "13.0.2":
+                if any(dependency_metadata.values()):
+                    raise AuditError("Provisional uuid lock candidate has unexpected dependencies")
             result.update(status="registry_signature_verified", registry_keys=verified_keys,
                           integrity=candidate["integrity"], sha1=candidate["sha1"],
                           lifecycle_hooks=integrity["lifecycle_hooks"],
                           native_binding_gyp=integrity["native_binding_gyp"],
+                          dependency_metadata=dependency_metadata,
                           publisher_attestation_present_unverified=integrity["attestations_present_unverified"],
                           pin_scope="proposed registry pin" if candidate["pr"] is None else "existing candidate lockfile",
                           manual_review_required=True)
