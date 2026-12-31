@@ -677,11 +677,34 @@ index 7a065cb..5012051 100644
  #if defined(__ANDROID__)
      void setAndroidLoadedLibrary(const std::string& name);
 diff --git a/node_modules/llama.rn/cpp/rn-completion.cpp b/node_modules/llama.rn/cpp/rn-completion.cpp
-index ae9eed9..2a08560 100644
+index ae9eed9..b70ecbf 100644
 --- a/node_modules/llama.rn/cpp/rn-completion.cpp
 +++ b/node_modules/llama.rn/cpp/rn-completion.cpp
-@@ -631,7 +631,17 @@ void llama_rn_context_completion::loadPrompt(const std::vector<std::string> &med
-         );
+@@ -478,13 +478,7 @@
+         text_tokens = ::common_tokenize(parent_ctx->ctx, parent_ctx->params.prompt, add_bos || is_enc_dec, true);
+         num_prompt_tokens = text_tokens.size();
+ 
+-        // LOG tokens
+-        std::stringstream ss;
+-        ss << "\n" << __func__ << ": prompt_tokens = ";
+-        for (auto& token : text_tokens) {
+-            ss << token << " ";
+-        }
+-        LOG_INFO("%s\n", ss.str().c_str());
++        // Never log prompt token IDs, including in verbose mode.
+ 
+         if (parent_ctx->params.n_keep < 0) {
+             parent_ctx->params.n_keep = (int)num_prompt_tokens;
+@@ -624,14 +618,20 @@
+         prompt_checkpoint_pending = state_cache_enabled && state_cache_capture_allowed &&
+                                     (cold_ingest || !boundary_ckpts.empty());
+ 
+-        LOG_VERBOSE("prompt ingested, n_past: %d, cached: %s, to_eval: %s",
+-            n_past,
+-            tokens_to_str(parent_ctx->ctx, embd.cbegin(), embd.cbegin() + n_past).c_str(),
+-            tokens_to_str(parent_ctx->ctx, embd.cbegin() + n_past, embd.cend()).c_str()
+-        );
++        LOG_VERBOSE("prompt ingested, n_past: %d", n_past);
      } else {
          // Multimodal path - process all media paths
 -        processMedia(parent_ctx->params.prompt, media_paths);
@@ -699,7 +722,7 @@ index ae9eed9..2a08560 100644
          num_prompt_tokens = embd.size();
          // Placeholder tokens are not vocab ids; no delimiter scan on media prompts.
          boundary_ckpts.clear();
-@@ -698,6 +708,8 @@ void llama_rn_context_completion::beginCompletion(int chat_format, common_reason
+@@ -698,6 +698,8 @@
      llama_perf_context_reset(parent_ctx->ctx);
      resetGenerationTimings();
      is_predicting = true;
@@ -708,7 +731,7 @@ index ae9eed9..2a08560 100644
  
      current_chat_format = chat_format;
      current_reasoning_format = reasoning_format;
-@@ -708,12 +720,62 @@ void llama_rn_context_completion::beginCompletion(int chat_format, common_reason
+@@ -708,12 +710,62 @@
  void llama_rn_context_completion::endCompletion() {
      generated_text += utf8_gate.finish();
      incomplete = false;
@@ -774,7 +797,7 @@ index ae9eed9..2a08560 100644
  }
  
  void llama_rn_context_completion::resetGenerationTimings() {
-@@ -1316,12 +1378,14 @@ completion_token_output llama_rn_context_completion::nextToken()
+@@ -1316,12 +1368,13 @@
          } else {
              if (llama_decode(parent_ctx->ctx, llama_batch_get_one(&embd[n_past], n_eval)))
              {
@@ -785,17 +808,25 @@ index ae9eed9..2a08560 100644
 -                    tokens_to_str(parent_ctx->ctx, embd.cbegin() + n_past, embd.cend()).c_str()
 -                );
 +                if (!parent_ctx->abortRequested()) {
-+                    LOG_ERROR("failed to eval, n_eval: %d, n_past: %d, n_threads: %d, embd: %s",
++                    LOG_ERROR("failed to eval, n_eval: %d, n_past: %d, n_threads: %d",
 +                        n_eval,
 +                        n_past,
-+                        parent_ctx->params.cpuparams.n_threads,
-+                        tokens_to_str(parent_ctx->ctx, embd.cbegin() + n_past, embd.cend()).c_str()
++                        parent_ctx->params.cpuparams.n_threads
 +                    );
 +                }
                  // Trim embd to what the memory actually contains so a later prefix
                  // match can't claim never-written cells.
                  embd.resize(n_past);
-@@ -1490,7 +1554,18 @@ size_t llama_rn_context_completion::findStoppingStrings(const std::string &text,
+@@ -1433,7 +1486,7 @@
+         if (llama_vocab_is_eog(vocab, new_token_id)) {
+             has_next_token = false;
+             stopped_eos = true;
+-            LOG_VERBOSE("EOS: %s", common_token_to_piece(parent_ctx->ctx, new_token_id).c_str());
++            LOG_VERBOSE("EOS");
+             return result;
+         }
+ 
+@@ -1490,7 +1543,18 @@
  
  completion_token_output llama_rn_context_completion::doCompletion()
  {
@@ -815,6 +846,43 @@ index ae9eed9..2a08560 100644
  
      const std::string token_text = token_with_probs.tok == -1 ? "" : common_token_to_piece(parent_ctx->ctx, token_with_probs.tok);
      generated_text += utf8_gate.feed(token_text);
+@@ -1513,16 +1577,13 @@
+         stopped_limit = true;
+     }
+ 
+-    LOG_VERBOSE("next token, token: %s, token_text: %s, has_next_token: %d, n_remain: %d, num_tokens_predicted: %d, stopped_eos: %d, stopped_word: %d, stopped_limit: %d, stopping_word: %s",
+-        common_token_to_piece(parent_ctx->ctx, token_with_probs.tok),
+-        tokens_to_output_formatted_string(parent_ctx->ctx, token_with_probs.tok).c_str(),
++    LOG_VERBOSE("next token, has_next_token: %d, n_remain: %d, num_tokens_predicted: %d, stopped_eos: %d, stopped_word: %d, stopped_limit: %d",
+         has_next_token,
+         n_remain,
+         num_tokens_predicted,
+         stopped_eos,
+         stopped_word,
+-        stopped_limit,
+-        stopping_word.c_str()
++        stopped_limit
+     );
+     return token_with_probs;
+ }
+@@ -1568,7 +1629,7 @@
+     const int n_embd = llama_model_n_embd_out(parent_ctx->model);
+     if (!embd_params.embedding)
+     {
+-        LOG_WARNING("embedding disabled, embedding: %s", embd_params.embedding);
++        LOG_WARNING("embedding disabled");
+         return std::vector<float>(n_embd, 0.0f);
+     }
+     float *data;
+@@ -1635,7 +1696,7 @@
+                 scores.push_back(-1e6f); // Default low score if computation failed
+             }
+         } catch (const std::exception &e) {
+-            LOG_WARNING("rerank computation failed for document %zu: %s", i, e.what());
++            LOG_WARNING("rerank computation failed for document %zu", i);
+             scores.push_back(-1e6f);
+         }
+         endCompletion();
 diff --git a/node_modules/llama.rn/cpp/rn-completion.h b/node_modules/llama.rn/cpp/rn-completion.h
 index 2234853..f3205fe 100644
 --- a/node_modules/llama.rn/cpp/rn-completion.h
@@ -925,10 +993,54 @@ index a3bea02..669b6f7 100644
  
  // Utility functions
 diff --git a/node_modules/llama.rn/cpp/rn-mtmd.hpp b/node_modules/llama.rn/cpp/rn-mtmd.hpp
-index 3dc7e18..7ea9e62 100644
+index 3dc7e18..2448b0c 100644
 --- a/node_modules/llama.rn/cpp/rn-mtmd.hpp
 +++ b/node_modules/llama.rn/cpp/rn-mtmd.hpp
-@@ -657,6 +657,10 @@ inline void llama_rn_context_mtmd::processMedia(
+@@ -176,8 +176,7 @@
+ 
+     // Load all media paths
+     for (const auto& media_path : media_paths) {
+-        LOG_INFO("[DEBUG] Loading media: %s",
+-                 media_path.substr(0, 50).c_str()); // Only log part of path for base64
++        LOG_INFO("[DEBUG] Loading media");
+ 
+         // Check if it's a base64 media
+         if (media_path.compare(0, 11, "data:image/") == 0 || media_path.compare(0, 11, "data:audio/") == 0) {
+@@ -220,12 +219,12 @@
+                 hash = bitmap_id != nullptr ? bitmap_id : "";
+             }
+             bmp.set_id(hash.c_str());
+-            LOG_INFO("[DEBUG] Bitmap hash: %s", hash.c_str());
++            LOG_VERBOSE("[DEBUG] Bitmap hash computed");
+             bitmaps.entries.push_back(std::move(bmp));
+             result.bitmap_hashes.push_back(hash.empty() ? "" : "source:" + hash);
+         } else if (media_path.compare(0, 7, "http://") == 0 || media_path.compare(0, 8, "https://") == 0) {
+             // HTTP URLs are not supported yet
+-            LOG_ERROR("[DEBUG] HTTP/HTTPS URLs are not supported yet: %s", media_path.c_str());
++            LOG_ERROR("[DEBUG] HTTP/HTTPS URLs are not supported yet");
+             throw std::runtime_error("HTTP/HTTPS URLs are not supported yet");
+         } else {
+             // Regular file path
+@@ -263,7 +262,7 @@
+                 hash = bitmap_id != nullptr ? bitmap_id : "";
+             }
+             bmp.set_id(hash.c_str());
+-            LOG_INFO("[DEBUG] Bitmap hash: %s", hash.c_str());
++            LOG_VERBOSE("[DEBUG] Bitmap hash computed");
+             bitmaps.entries.push_back(std::move(bmp));
+             result.bitmap_hashes.push_back(hash.empty() ? "" : "source:" + hash);
+         }
+@@ -438,8 +437,7 @@
+         full_prompt += default_media_marker;
+     }
+ 
+-    LOG_INFO("[DEBUG] Processing message with role=user, content=%s", full_prompt.c_str());
+-    LOG_INFO("[DEBUG] Processing %zu media with prompt: %s", media_paths.size(), prompt.c_str());
++    LOG_INFO("[DEBUG] Processing %zu media", media_paths.size());
+     LOG_INFO("[DEBUG] Current context state: n_past=%d, n_ctx=%d", n_past, n_ctx);
+ 
+     auto result = tokenizeWithMedia(this, full_prompt, media_paths);
+@@ -657,6 +655,10 @@
              );
              if (res != 0) {
                  mtmd_input_chunks_free(chunks);
@@ -939,6 +1051,33 @@ index 3dc7e18..7ea9e62 100644
                  throw std::runtime_error("Failed to evaluate chunks");
              }
              n_past = new_n_past;
+@@ -703,7 +705,7 @@
+     int image_min_tokens,
+     int image_max_tokens
+ ) {
+-    LOG_INFO("[DEBUG] Initializing multimodal with mmproj path: %s", mmproj_path.c_str());
++    LOG_INFO("[DEBUG] Initializing multimodal");
+ 
+     if (model == nullptr) {
+         LOG_ERROR("[DEBUG] Model not loaded, cannot initialize multimodal", "");
+@@ -727,7 +729,7 @@
+ 
+     auto mtmd_ctx = mtmd_init_from_file(mmproj_path.c_str(), model, mtmd_params);
+     if (mtmd_ctx == nullptr) {
+-        LOG_ERROR("[DEBUG] Failed to initialize multimodal context with mmproj: %s", mmproj_path.c_str());
++        LOG_ERROR("[DEBUG] Failed to initialize multimodal context");
+         throw std::runtime_error("Failed to initialize multimodal context");
+     }
+     this->mtmd_ctx = mtmd_ctx;
+@@ -749,7 +751,7 @@
+ 
+     // params.n_cache_reuse = 0;
+ 
+-    LOG_INFO("Multimodal context initialized successfully with mmproj: %s", mmproj_path.c_str());
++    LOG_INFO("Multimodal context initialized successfully");
+     LOG_INFO("Context shifting disabled for multimodal support");
+ }
+ 
 diff --git a/node_modules/llama.rn/llama-rn.podspec b/node_modules/llama.rn/llama-rn.podspec
 index dbe5f29..e4acb67 100644
 --- a/node_modules/llama.rn/llama-rn.podspec

@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - main
+      - native-log-privacy-review
 
 permissions:
   contents: read
@@ -82,6 +83,11 @@ jobs:
       # Step 3: Install dependencies and iOS Pods
       - name: Install dependencies
         run: yarn install
+
+      - name: Verify native log privacy source regression
+        run: |
+          python3 -m unittest discover -s scripts -p test_verify_native_log_privacy.py -v
+          python3 scripts/verify_native_log_privacy.py
 
       # Step 4: Validate l10n files
       - name: Validate l10n files
@@ -193,6 +199,11 @@ jobs:
 
       - name: Install dependencies
         run: yarn install
+
+      - name: Verify native log privacy source regression
+        run: |
+          python3 -m unittest discover -s scripts -p test_verify_native_log_privacy.py -v
+          python3 scripts/verify_native_log_privacy.py
 
       - name: Restore enriched-markdown native assets
         # A cached node_modules can hold a failed download. Run directly, the script
@@ -416,7 +427,7 @@ jobs:
   build-ios:
     runs-on: macos-26  # Keep CI on the same Xcode major as the release workflow
     needs: [build-and-test, detect-changes]
-    if: needs.detect-changes.outputs.translation_only != 'true'
+    if: github.ref_name != 'native-log-privacy-review' && needs.detect-changes.outputs.translation_only != 'true'
     env:
       NODE_OPTIONS: '--max-old-space-size=8192'
     steps:
