@@ -26,7 +26,9 @@ jobs:
           set -euo pipefail
           D="$RUNNER_TEMP/mobsf-review"
           mkdir -m 700 "$D"
-          gh api repos/sagarsa58-collab/Infinity-AI/actions/artifacts/18035804949/zip > "$D/archive.zip"
+          gh api repos/sagarsa58-collab/Infinity-AI/actions/artifacts/18316325490 > "$D/metadata.json"
+          jq -e '.id == 18316325490 and .name == "android-release-apk" and .expired == false and .size_in_bytes == 123547239 and .digest == "sha256:4b9ee8ac4f9c4e2ee197ff1b5ba6a107fac9c9b2ff7cbaa88d5e1afafc386624" and .workflow_run.id == 52921480430 and .workflow_run.head_sha == "f50cc22f2ec64575385536c3aebd2fe9a914ca5f"' "$D/metadata.json" >/dev/null
+          gh api repos/sagarsa58-collab/Infinity-AI/actions/artifacts/18316325490/zip > "$D/archive.zip"
           python3 - "$D" <<'PYCODE'
           import hashlib
           from pathlib import Path, PurePosixPath
@@ -38,12 +40,12 @@ jobs:
           d = Path(sys.argv[1])
           archive = d / "archive.zip"
           apk = d / "baseline.apk"
-          archive_sha = "e1b823f84dc7d71a984bf8f1f997d59b567c10b50a5a55e9a9586b426f6ab17e"
-          apk_sha = "b354c4e5d9ced2c95707fdd0d9aeac326c27a023b2c8585d35a8457c969593bd"
+          archive_sha = "4b9ee8ac4f9c4e2ee197ff1b5ba6a107fac9c9b2ff7cbaa88d5e1afafc386624"
+          apk_sha = "bdd9e83247f9900385b2313956ca4183fc1a66109a696dd3150c9c9452beb570"
           def digest(path):
               with path.open("rb") as f:
                   return hashlib.file_digest(f, "sha256").hexdigest()
-          if archive.stat().st_size != 123545960 or digest(archive) != archive_sha:
+          if archive.stat().st_size != 123547239 or digest(archive) != archive_sha:
               raise ValueError("Artifact identity mismatch")
           with zipfile.ZipFile(archive) as z:
               entries = [i for i in z.infolist() if not i.is_dir()]
