@@ -1,0 +1,100 @@
+name: Exact Android candidate independent static review
+
+on:
+  push:
+    branches:
+      - release-candidate-static-review
+
+permissions:
+  contents: read
+
+jobs:
+  mobsf-release-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download exact Android CI candidate and verify both SHA-256 digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/mobsf-review"
+          mkdir -m 700 "$D"
+          gh api repos/sagarsa58-collab/Infinity-AI/actions/artifacts/18035804949/zip > "$D/archive.zip"
+          python3 - "$D" <<'PYCODE'
+          import hashlib
+          from pathlib import Path, PurePosixPath
+          import re
+          import shutil
+          import sys
+          import zipfile
+
+          d = Path(sys.argv[1])
+          archive = d / "archive.zip"
+          apk = d / "baseline.apk"
+          archive_sha = "e1b823f84dc7d71a984bf8f1f997d59b567c10b50a5a55e9a9586b426f6ab17e"
+          apk_sha = "b354c4e5d9ced2c95707fdd0d9aeac326c27a023b2c8585d35a8457c969593bd"
+          def digest(path):
+              with path.open("rb") as f:
+                  return hashlib.file_digest(f, "sha256").hexdigest()
+          if archive.stat().st_size != 123545960 or digest(archive) != archive_sha:
+              raise ValueError("Artifact identity mismatch")
+          with zipfile.ZipFile(archive) as z:
+              entries = [i for i in z.infolist() if not i.is_dir()]
+              if len(entries) != 1:
+                  raise ValueError("Expected exactly one artifact file")
+              info = entries[0]
+              name = PurePosixPath(info.filename)
+              if (name.is_absolute() or ".." in name.parts or "\\" in info.filename
+                  or name.suffix.lower() != ".apk" or not 0 < info.file_size <= 512 * 1024 * 1024):
+                  raise ValueError("Unexpected archive member")
+              with z.open(info) as source, apk.open("xb") as target:
+                  shutil.copyfileobj(source, target, 1024 * 1024)
+          if digest(apk) != apk_sha:
+              raise ValueError("APK SHA-256 differs from compiled privacy report")
+          print("Exact candidate archive and APK hashes verified.")
+          PYCODE
+      - name: Static analysis in network-isolated container
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/mobsf-review"
+          IMAGE=opensecurity/mobile-security-framework-mobsf@sha256:76298df5a4fbd78e24a098e083249b92b90866ed4612941fa34cd3a830188b9c
+          docker pull --platform linux/amd64 "$IMAGE"
+          MOBSF_API_KEY=$(openssl rand -hex 32)
+          echo "::add-mask::$MOBSF_API_KEY"
+          export MOBSF_API_KEY
+          docker run -d --name infinity-mobsf-review --network none --cap-drop ALL --security-opt no-new-privileges -e MOBSF_API_KEY "$IMAGE" >/dev/null
+          unset MOBSF_API_KEY
+          for i in $(seq 1 60); do
+            if docker exec infinity-mobsf-review curl -fsS http://127.0.0.1:8000/login/ >/dev/null 2>&1; then break; fi
+            sleep 5
+          done
+          docker exec infinity-mobsf-review curl -fsS http://127.0.0.1:8000/login/ >/dev/null
+          docker cp "$D/baseline.apk" infinity-mobsf-review:/tmp/baseline.apk
+          docker exec infinity-mobsf-review sh -c 'curl -fsS -H "Authorization: $MOBSF_API_KEY" -F "file=@/tmp/baseline.apk" http://127.0.0.1:8000/api/v1/upload' >"$D/upload.json"
+          HASH=$(python3 -c 'import json,sys,re; h=json.load(open(sys.argv[1]))["hash"]; assert re.fullmatch("[0-9a-f]{32}",h); print(h)' "$D/upload.json")
+          docker exec infinity-mobsf-review sh -c 'curl -fsS --max-time 1200 -H "Authorization: $MOBSF_API_KEY" --data-urlencode "hash=$1" http://127.0.0.1:8000/api/v1/scan' sh "$HASH" >"$D/scan.json"
+          docker exec infinity-mobsf-review sh -c 'curl -fsS --max-time 120 -H "Authorization: $MOBSF_API_KEY" --data-urlencode "hash=$1" http://127.0.0.1:8000/api/v1/report_json' sh "$HASH" >"$D/report.json"
+          PYTHONPATH=security-tooling python3 - "$D/report.json" "$D/baseline.apk" <<'PYCODE' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          import sys
+          from scan_review import mobsf_summary
+          with open(sys.argv[1]) as f:
+              report = json.load(f)
+          summary = mobsf_summary(report, Path(sys.argv[2]))
+          summary["candidate_apk_sha256"] = summary.pop("historical_apk_sha256")
+          summary["release_clearance"] = False
+          print(json.dumps(summary, sort_keys=True))
+          PYCODE
+      - name: Delete container, APK and raw reports
+        if: always()
+        run: |
+          docker rm -fv infinity-mobsf-review >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/mobsf-review"
